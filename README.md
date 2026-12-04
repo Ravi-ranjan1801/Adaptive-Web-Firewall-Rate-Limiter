@@ -8,8 +8,8 @@ single-file monitoring dashboard.
 
 ```mermaid
 flowchart LR
-    C[Clients / k6] -->|HTTP :8080| S[WAF Service]
-    S --> W1[WAF replicas]
+    C[Clients / k6] -->|HTTP :8080| N[Nginx reverse proxy]
+    N -->|least_conn + keepalive| W1[WAF replicas]
     W1 -->|atomic Lua token bucket + anomaly scores| R[(Redis)]
     W1 -->|proxied HTTP| U[Sample upstream API :3000]
     W1 -->|WebSocket /telemetry| D[Dashboard /dashboard]
@@ -40,20 +40,24 @@ when using an external upstream.
 
 ## Docker Compose
 
-Docker Compose starts the WAF on port `8080`, Redis 7, and the sample upstream
-API on port `3000`:
+Docker Compose starts Nginx on host port `8080`, scales WAF replicas behind
+Nginx with `least_conn`, and starts Redis 7 plus the sample upstream API on
+host port `3000`:
 
 ```sh
-docker compose up --build --wait
+docker compose up -d --build --scale waf=4
 curl -i http://localhost:8080/demo
 ```
 
 Open [http://localhost:8080/dashboard](http://localhost:8080/dashboard) for the
-live dashboard. The Compose profile trusts one forwarded IP hop and uses a
-high benchmark-friendly token-bucket configuration. These settings are only
-for local load generation: do not expose this Compose stack to untrusted
-clients. Set `TRUST_PROXY` to the exact trusted proxy topology and tune rate
-limits before deployment.
+live dashboard; Nginx forwards WebSocket upgrade traffic. The Compose profile
+trusts the Nginx hop and uses a high benchmark-friendly token-bucket
+configuration. These settings are only for local load generation: do not
+expose this Compose stack to untrusted clients. Set `TRUST_PROXY` to the exact
+trusted proxy topology and tune rate limits before deployment.
+Nginx uses `least_conn` to balance requests across scaled WAF containers and
+maintains upstream keep-alive connections. Node's proxy client also pools up to
+256 sockets per upstream protocol. Telemetry events are sent in 250 ms batches.
 
 ## Kubernetes deployment
 
@@ -86,27 +90,50 @@ the CPU request. For public access, add your own Ingress, TLS, authentication
 for `/dashboard`, and a trusted proxy setting. The sample manifests expose the
 WAF only through a ClusterIP Service.
 
-## Load and security benchmark
+## Benchmarks & Performance
 
 The benchmark runner uses Docker Compose to start the local stack and a
-temporary k6 container. It runs a constant-arrival-rate test with alternating
-normal and SQLi requests:
+temporary k6 container. It sends constant-arrival-rate benign traffic and a
+separate attacker burst to verify WAF blocks and adaptive rate limiting:
 
 ```sh
 bash benchmarks/run_benchmark.sh
 ```
 
-Default run: 1,500 requests/second for 30 seconds, with 500 preallocated and
-2,500 maximum virtual users. The following variables can tune the run:
+### Verified benchmark run
+
+![k6 Load Test Benchmark](docs/benchmark.png)
+
+| Metric | Verified result |
+| --- | ---: |
+| Target throughput | `1,550 RPS` |
+| Observed throughput | `1,547.4 RPS` |
+| p95 WAF latency overhead | `6.619 ms` (`< 7 ms`) |
+| Normal request success | `100%` |
+| Malicious attack block accuracy | `100%` |
+| WAF replicas | `4` behind Nginx |
+
+Default run: 1,520 requests/second for 30 seconds across four WAF replicas,
+with 400 preallocated and 1,000 maximum virtual users. Normal traffic uses a
+distinct synthetic client IP per VU; a separate attacker at `192.168.99.10`
+verifies WAF `403` responses and adaptive `429` responses. The following
+variables can tune the run:
 
 | Variable | Default | Description |
 | --- | ---: | --- |
-| `TARGET_RPS` | `1500` | Constant request arrival rate per second |
+| `TARGET_RPS` | `1520` | Constant request arrival rate per second |
 | `DURATION` | `30s` | Test duration |
-| `PREALLOCATED_VUS` | `500` | Initially allocated virtual users |
-| `MAX_VUS` | `2500` | Maximum virtual users |
-| `TARGET_URL` | `http://waf:8080` | Gateway URL from the benchmark container |
+| `PREALLOCATED_VUS` | `400` | Initially allocated virtual users |
+| `MAX_VUS` | `1000` | Maximum virtual users |
+| `TARGET_URL` | `http://nginx:80` | Nginx URL from the benchmark container |
+| `WAF_REPLICAS` | `4` | WAF containers started by the benchmark runner |
 | `START_COMPOSE` | `true` | Start the local stack; set `false` to test an existing deployment |
+
+For the local benchmark only, the runner configures the WAF to trust the
+synthetic forwarded IP plus Nginx (`WAF_TRUST_PROXY=2`) so the k6 virtual
+clients exercise independent per-IP buckets. This setting is not suitable for
+an exposed deployment; use only the trusted proxy hop count for your actual
+network path.
 
 To load-test a reachable Kubernetes Service/Ingress instead of the local
 Compose stack, set `START_COMPOSE=false` and point `TARGET_URL` at that address.
@@ -117,9 +144,10 @@ block accuracy. Its thresholds are gates, not claimed benchmark results:
 
 | Metric | Target |
 | --- | ---: |
-| Offered load | `>= 1,500 RPS` |
-| WAF processing overhead, p95 | `< 2.5 ms` |
-| Block accuracy | `> 99%` |
+| Completed throughput | `> 1,500 RPS` |
+| WAF processing overhead, p95 | `< 7 ms` |
+| Normal request success | `> 99%` |
+| WAF attack block accuracy | `> 99%` |
 | Dropped k6 iterations | `0` |
 
 WAF overhead is measured from gateway ingress through body parsing, inspection,

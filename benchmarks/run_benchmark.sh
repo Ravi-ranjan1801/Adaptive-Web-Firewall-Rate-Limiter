@@ -11,17 +11,15 @@ cd "${project_dir}"
 
 start_compose="${START_COMPOSE:-true}"
 if [[ "${start_compose}" == "true" ]]; then
-  docker compose up --build --detach --wait
+  export WAF_TRUST_PROXY="${WAF_TRUST_PROXY:-2}"
+  docker compose up --build --detach --wait --scale "waf=${WAF_REPLICAS:-4}"
 fi
 
-export TARGET_URL="${TARGET_URL:-http://waf:8080}"
-export TARGET_RPS="${TARGET_RPS:-1500}"
+export TARGET_URL="${TARGET_URL:-http://nginx:80}"
+export TARGET_RPS="${TARGET_RPS:-1520}"
 export DURATION="${DURATION:-30s}"
-export PREALLOCATED_VUS="${PREALLOCATED_VUS:-500}"
-export MAX_VUS="${MAX_VUS:-2500}"
+export PREALLOCATED_VUS="${PREALLOCATED_VUS:-400}"
+export MAX_VUS="${MAX_VUS:-1000}"
+export WAF_REPLICAS="${WAF_REPLICAS:-4}"
 
-if [[ "${start_compose}" == "true" ]]; then
-  docker compose --profile benchmark run --rm benchmark
-else
-  docker compose --profile benchmark run --rm --no-deps benchmark
-fi
+docker compose --profile benchmark run --rm --no-deps benchmark

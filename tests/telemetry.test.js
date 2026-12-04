@@ -4,11 +4,11 @@ import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTelemetry } from '../src/services/telemetry.js';
 
-function waitForEvent(socket, kind) {
+function waitForBatch(socket) {
   return new Promise((resolve) => {
     const onMessage = (data) => {
       const message = JSON.parse(data.toString());
-      if (message.type !== 'event' || message.event.kind !== kind) return;
+      if (message.type !== 'events') return;
       socket.off('message', onMessage);
       resolve(message);
     };
@@ -32,7 +32,7 @@ describe('WebSocket threat telemetry', () => {
 
   it('broadcasts WAF, adaptive throttle, and rate-limit metrics', async () => {
     server = createServer();
-    telemetry = createTelemetry(server, { intervalMs: 20 });
+    telemetry = createTelemetry(server, { intervalMs: 250 });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/telemetry`);
     const connected = once(socket, 'open');
@@ -44,27 +44,27 @@ describe('WebSocket threat telemetry', () => {
 
     telemetry.recordRequest();
     telemetry.recordProxyLatency(18);
-    const wafEventPromise = waitForEvent(socket, 'waf_block');
+    const batchPromise = waitForBatch(socket);
     telemetry.recordWafBlock({
       req: { ip: '192.0.2.44', path: '/login' },
       findings: [{ id: 'sqli', category: 'sql_injection' }],
       score: 5
     });
-    const blockedEvent = await wafEventPromise;
-    expect(blockedEvent.event.client).toBe('192.0.2.*');
-    expect(blockedEvent.metrics.blockedBreakdown.sqli).toBe(1);
-
-    const adaptiveEventPromise = waitForEvent(socket, 'adaptive_throttle');
     telemetry.recordAdaptiveThrottle({
       ip: '192.0.2.44',
       score: 5,
       limits: { capacity: 15, refillRate: 0.25 }
     });
-    expect((await adaptiveEventPromise).event.tier).toBe('elevated');
-
-    const rateLimitEventPromise = waitForEvent(socket, 'rate_limit');
     telemetry.recordRateLimit({ ip: '192.0.2.44', path: '/login' });
-    expect((await rateLimitEventPromise).event.kind).toBe('rate_limit');
+    const batch = await batchPromise;
+    expect(batch.events.map(({ kind }) => kind)).toEqual([
+      'waf_block',
+      'adaptive_throttle',
+      'rate_limit'
+    ]);
+    expect(batch.events[0].client).toBe('192.0.2.*');
+    expect(batch.events[1].tier).toBe('elevated');
+    expect(batch.metrics.blockedBreakdown.sqli).toBe(1);
 
     const metrics = telemetry.getSnapshot();
     expect(metrics.totalBlocked).toBe(2);

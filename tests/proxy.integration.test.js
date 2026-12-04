@@ -1,4 +1,5 @@
 import express from 'express';
+import { performance } from 'node:perf_hooks';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProxyHandler } from '../src/services/proxy.js';
@@ -16,8 +17,12 @@ describe('upstream proxy', () => {
       res.json({
         method: req.method,
         path: req.originalUrl,
-        body: req.body.toString('utf8')
+        body: req.body.toString('utf8'),
+        socket: req.socket.remotePort
       });
+    });
+    upstream.get('/slow', (_req, res) => {
+      setTimeout(() => res.end('slow response'), 100);
     });
     upstreamServer = await new Promise((resolve) => {
       const server = upstream.listen(0, '127.0.0.1', () => resolve(server));
@@ -53,10 +58,44 @@ describe('upstream proxy', () => {
     expect(response.body).toEqual({
       method: 'POST',
       path: '/forward?source=test',
-      body: '{"message":"hello"}'
+      body: '{"message":"hello"}',
+      socket: expect.any(Number)
     });
     expect(Number(response.headers['x-waf-overhead-ms'])).toBeGreaterThanOrEqual(0);
     expect(telemetry.recordProxyLatency).toHaveBeenCalledOnce();
     expect(telemetry.recordProxyLatency.mock.calls[0][0]).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reuses the upstream TCP connection across requests', async () => {
+    const gateway = express();
+    gateway.use(express.json());
+    gateway.use(createProxyHandler({
+      upstreamUrl,
+      timeoutMs: 2000,
+      logger: { error: vi.fn() }
+    }));
+
+    const first = await request(gateway).post('/forward').send({ n: 1 }).expect(200);
+    const second = await request(gateway).post('/forward').send({ n: 2 }).expect(200);
+    expect(second.body.socket).toBe(first.body.socket);
+  });
+
+  it('reports gateway overhead without including upstream latency', async () => {
+    const gateway = express();
+    gateway.use((req, _res, next) => {
+      markGatewayRequestStart(req);
+      next();
+    });
+    gateway.use(createProxyHandler({
+      upstreamUrl,
+      timeoutMs: 2000,
+      logger: { error: vi.fn() }
+    }));
+
+    const started = performance.now();
+    const response = await request(gateway).get('/slow').expect(200);
+    const totalDuration = performance.now() - started;
+    expect(totalDuration).toBeGreaterThanOrEqual(90);
+    expect(Number(response.headers['x-waf-overhead-ms'])).toBeLessThan(50);
   });
 });

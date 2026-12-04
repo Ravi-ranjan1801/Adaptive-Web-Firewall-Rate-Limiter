@@ -15,6 +15,7 @@ import { createTelemetry } from './services/telemetry.js';
 const logger = console;
 const redis = new Redis(config.redisUrl, {
   connectTimeout: 1000,
+  enableAutoPipelining: true,
   enableOfflineQueue: false,
   maxRetriesPerRequest: 1,
   retryStrategy(attempt) {

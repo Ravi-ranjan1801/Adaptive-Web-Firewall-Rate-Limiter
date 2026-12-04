@@ -197,7 +197,11 @@
           try {
             const data = JSON.parse(message.data);
             updateMetrics(data.metrics || data);
-            if (data.type === 'event') addEvent(data.event);
+            if (data.type === 'events' && Array.isArray(data.events)) {
+              data.events.forEach(addEvent);
+            } else if (data.type === 'event') {
+              addEvent(data.event);
+            }
           } catch {
             $('connectionText').textContent = 'Invalid telemetry';
           }

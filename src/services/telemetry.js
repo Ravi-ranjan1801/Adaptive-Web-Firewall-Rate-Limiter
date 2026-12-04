@@ -19,7 +19,7 @@ function maskedAddress(ip) {
 }
 
 export function createTelemetry(server, {
-  intervalMs = 1000,
+  intervalMs = 250,
   activeTtlMs = 15 * 60 * 1000,
   now = Date.now,
   logger = console
@@ -35,6 +35,9 @@ export function createTelemetry(server, {
   const blockedBreakdown = Object.fromEntries(BREAKDOWN_KEYS.map((key) => [key, 0]));
   const activeIps = new Map();
   const latencySamples = [];
+  const pendingEvents = [];
+  const maxPendingEvents = 5000;
+  let droppedEvents = 0;
   let totalBlocked = 0;
   let requestsSinceTick = 0;
   let lastTick = now();
@@ -60,12 +63,13 @@ export function createTelemetry(server, {
       totalBlocked,
       blockedBreakdown: { ...blockedBreakdown },
       averageProxyLatencyMs: Number(averageLatency.toFixed(2)),
-      activeThrottledIPs: activeIps.size
+      activeThrottledIPs: activeIps.size,
+      droppedTelemetryEvents: droppedEvents
     };
   }
 
   function broadcast(message) {
-    if (closed) return;
+    if (closed || wss.clients.size === 0) return;
     const serialized = JSON.stringify(message);
     for (const client of wss.clients) {
       if (client.readyState !== WebSocket.OPEN) continue;
@@ -80,7 +84,12 @@ export function createTelemetry(server, {
   }
 
   function publish(event) {
-    broadcast({ type: 'event', event, metrics: snapshot() });
+    if (wss.clients.size === 0) return;
+    if (pendingEvents.length >= maxPendingEvents) {
+      droppedEvents += 1;
+      return;
+    }
+    pendingEvents.push(event);
   }
 
   function markActive(ip, tier) {
@@ -94,6 +103,9 @@ export function createTelemetry(server, {
     socket.on('error', (error) => {
       logger.warn?.('Telemetry WebSocket client error', { error: error.message });
     });
+    socket.on('close', () => {
+      if (wss.clients.size === 0) pendingEvents.length = 0;
+    });
     socket.send(JSON.stringify(snapshot()));
   });
 
@@ -103,6 +115,10 @@ export function createTelemetry(server, {
     totalRps = (requestsSinceTick * 1000) / elapsed;
     requestsSinceTick = 0;
     lastTick = time;
+    if (pendingEvents.length > 0) {
+      const events = pendingEvents.splice(0, pendingEvents.length);
+      broadcast({ type: 'events', events, metrics: snapshot() });
+    }
     broadcast(snapshot());
   }, intervalMs);
   interval.unref?.();
