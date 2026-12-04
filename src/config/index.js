@@ -13,9 +13,15 @@ function trustProxySetting(value) {
   return Number.isInteger(hops) && hops >= 0 ? hops : value;
 }
 
+function booleanSetting(value, fallback = false) {
+  if (value === undefined) return fallback;
+  return value.toLowerCase() === 'true';
+}
+
 export const config = Object.freeze({
   port: positiveNumber('PORT', 3000),
   upstreamPort: positiveNumber('UPSTREAM_PORT', 3001),
+  startMockUpstream: booleanSetting(process.env.START_MOCK_UPSTREAM, true),
   upstreamUrl: process.env.UPSTREAM_URL ?? 'http://127.0.0.1:3001',
   redisUrl: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
   trustProxy: trustProxySetting(process.env.TRUST_PROXY),

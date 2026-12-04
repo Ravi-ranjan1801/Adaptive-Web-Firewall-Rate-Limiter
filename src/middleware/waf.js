@@ -1,3 +1,5 @@
+import { setGatewayOverheadHeader } from '../services/requestTiming.js';
+
 const RULES = [
   {
     id: 'sqli',
@@ -154,14 +156,11 @@ function logAnomalyFailure(logger, error, ip) {
 export function createWafMiddleware({ anomalyScorer, telemetry, logger = console } = {}) {
   if (!anomalyScorer) throw new TypeError('anomalyScorer is required');
 
-  return async function wafMiddleware(req, res, next) {
+  return function wafMiddleware(req, res, next) {
     const result = inspectRequest(req);
     if (result.findings.length > 0) {
-      try {
-        await anomalyScorer.record(req.ip, result.score, 'waf');
-      } catch (error) {
-        logAnomalyFailure(logger, error, req.ip);
-      }
+      void anomalyScorer.record(req.ip, result.score, 'waf')
+        .catch((error) => logAnomalyFailure(logger, error, req.ip));
     }
 
     if (!result.blocked) {
@@ -174,6 +173,7 @@ export function createWafMiddleware({ anomalyScorer, telemetry, logger = console
       findings: result.findings,
       score: result.score
     });
+    setGatewayOverheadHeader(req, res);
     return res.status(403).json({
       error: 'forbidden',
       message: 'Request blocked by the application firewall',

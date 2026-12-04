@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { getGatewayOverheadMs, setGatewayOverheadHeader } from './requestTiming.js';
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -47,6 +48,7 @@ export function createProxyHandler({ upstreamUrl, timeoutMs, telemetry, logger =
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     timeout.unref?.();
+    const gatewayOverheadMs = getGatewayOverheadMs(req);
 
     try {
       const upstreamResponse = await fetch(target, {
@@ -57,6 +59,7 @@ export function createProxyHandler({ upstreamUrl, timeoutMs, telemetry, logger =
         redirect: 'manual'
       });
       res.status(upstreamResponse.status);
+      setGatewayOverheadHeader(req, res, gatewayOverheadMs);
       upstreamResponse.headers.forEach((value, name) => {
         if (!HOP_BY_HOP_HEADERS.has(name.toLowerCase())) res.setHeader(name, value);
       });
@@ -70,6 +73,7 @@ export function createProxyHandler({ upstreamUrl, timeoutMs, telemetry, logger =
         requestId: req.id
       });
       if (res.headersSent) return res.end();
+      setGatewayOverheadHeader(req, res, gatewayOverheadMs);
       const timedOut = error.name === 'AbortError';
       return res.status(timedOut ? 504 : 502).json({
         error: timedOut ? 'upstream_timeout' : 'upstream_unavailable',

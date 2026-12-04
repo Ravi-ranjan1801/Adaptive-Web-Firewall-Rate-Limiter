@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { adaptiveLimits } from '../services/anomalyScorer.js';
+import { setGatewayOverheadHeader } from '../services/requestTiming.js';
 
 const LUA_PATH = new URL('../lua/tokenBucket.lua', import.meta.url);
 let scriptPromise;
@@ -30,18 +30,18 @@ export function createRateLimiter({ redis, anomalyScorer, limits, telemetry, log
   return async function rateLimiter(req, res, next) {
     const ip = getClientKey(req);
     try {
-      const anomalyScore = await anomalyScorer.getScore(ip);
-      const effectiveLimits = adaptiveLimits(anomalyScore, limits);
       const sha = await loadScript(redis);
       const key = `${limits.keyPrefix}${ip}`;
+      const anomalyKey = `${anomalyScorer.keyPrefix ?? 'awaf:anomaly:'}${ip}`;
       let result;
       try {
         result = await redis.evalsha(
           sha,
-          1,
+          2,
           key,
-          effectiveLimits.capacity,
-          effectiveLimits.refillRate
+          anomalyKey,
+          limits.capacity,
+          limits.refillRate
         );
       } catch (error) {
         if (!String(error.message).includes('NOSCRIPT')) throw error;
@@ -49,10 +49,11 @@ export function createRateLimiter({ redis, anomalyScorer, limits, telemetry, log
         const refreshedSha = await loadScript(redis);
         result = await redis.evalsha(
           refreshedSha,
-          1,
+          2,
           key,
-          effectiveLimits.capacity,
-          effectiveLimits.refillRate
+          anomalyKey,
+          limits.capacity,
+          limits.refillRate
         );
       }
 
@@ -60,7 +61,9 @@ export function createRateLimiter({ redis, anomalyScorer, limits, telemetry, log
         logger.info?.('Redis rate limiting recovered');
         redisAvailable = true;
       }
-      const [allowed, remaining, retryAfterMs] = result.map(Number);
+      const [allowed, remaining, retryAfterMs, capacity, refillRate, anomalyScore] =
+        result.map(Number);
+      const effectiveLimits = { capacity, refillRate };
       if (anomalyScore >= 5) {
         telemetry?.recordAdaptiveThrottle({ ip, score: anomalyScore, limits: effectiveLimits });
       }
@@ -72,6 +75,7 @@ export function createRateLimiter({ redis, anomalyScorer, limits, telemetry, log
 
       req.rateLimited = true;
       telemetry?.recordRateLimit({ ip, path: req.path });
+      setGatewayOverheadHeader(req, res);
       res.set('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
       return res.status(429).json({
         error: 'too_many_requests',

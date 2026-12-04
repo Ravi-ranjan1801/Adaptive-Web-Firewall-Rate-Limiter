@@ -1,0 +1,80 @@
+services:
+  waf:
+    image: adaptive-waf:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PORT: "8080"
+      REDIS_URL: redis://redis:6379
+      UPSTREAM_URL: http://upstream:3000
+      START_MOCK_UPSTREAM: "false"
+      TRUST_PROXY: "1"
+      RATE_LIMIT_CAPACITY: "100000"
+      RATE_LIMIT_REFILL_RATE: "1000"
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      upstream:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  upstream:
+    image: adaptive-waf:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["node", "src/mockUpstreamServer.js"]
+    environment:
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 2s
+      retries: 3
+    restart: unless-stopped
+
+  benchmark:
+    image: grafana/k6:latest
+    profiles:
+      - benchmark
+    environment:
+      TARGET_URL: ${TARGET_URL:-http://waf:8080}
+      TARGET_RPS: ${TARGET_RPS:-1500}
+      DURATION: ${DURATION:-30s}
+      PREALLOCATED_VUS: ${PREALLOCATED_VUS:-500}
+      MAX_VUS: ${MAX_VUS:-2500}
+    volumes:
+      - ./benchmarks:/benchmarks:ro
+    command: ["run", "/benchmarks/load_test.js"]
+    depends_on:
+      waf:
+        condition: service_healthy
+
+volumes:
+  redis_data:

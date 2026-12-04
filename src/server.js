@@ -9,6 +9,7 @@ import { createWafMiddleware } from './middleware/waf.js';
 import { AnomalyScorer } from './services/anomalyScorer.js';
 import { createMockUpstream } from './services/mockUpstream.js';
 import { createProxyHandler } from './services/proxy.js';
+import { markGatewayRequestStart } from './services/requestTiming.js';
 import { createTelemetry } from './services/telemetry.js';
 
 const logger = console;
@@ -28,7 +29,7 @@ redis.on('error', (error) => {
 const anomalyScorer = new AnomalyScorer(redis, {
   ttlSeconds: config.anomalyTtlSeconds
 });
-const upstream = createMockUpstream();
+const upstream = config.startMockUpstream ? createMockUpstream() : null;
 const gateway = express();
 gateway.disable('x-powered-by');
 gateway.set('trust proxy', config.trustProxy);
@@ -40,6 +41,7 @@ const telemetry = createTelemetry(gatewayServer, {
 
 gateway.use((req, res, next) => {
   req.id = randomUUID();
+  markGatewayRequestStart(req);
   telemetry.recordRequest();
   res.set('X-Request-Id', req.id);
   res.on('finish', () => {
@@ -91,15 +93,18 @@ gateway.use((error, _req, res, _next) => {
 });
 
 async function start() {
-  const upstreamServer = await new Promise((resolve, reject) => {
-    const server = upstream.listen(config.upstreamPort, '127.0.0.1', () => resolve(server));
-    server.once('error', reject);
-  });
+  let upstreamServer;
+  if (upstream) {
+    upstreamServer = await new Promise((resolve, reject) => {
+      const server = upstream.listen(config.upstreamPort, '0.0.0.0', () => resolve(server));
+      server.once('error', reject);
+    });
+    logger.info(`Mock upstream listening on port ${config.upstreamPort}`);
+  }
   await new Promise((resolve, reject) => {
     gatewayServer.once('error', reject);
-    gatewayServer.listen(config.port, resolve);
+    gatewayServer.listen(config.port, '0.0.0.0', resolve);
   });
-  logger.info(`Mock upstream listening on 127.0.0.1:${config.upstreamPort}`);
   logger.info(`WAF gateway listening on port ${config.port}`);
 
   let shuttingDown = false;
@@ -107,7 +112,7 @@ async function start() {
     if (shuttingDown) return;
     shuttingDown = true;
     gatewayServer.close();
-    upstreamServer.close();
+    upstreamServer?.close();
     telemetry.close();
     redis.quit().catch((error) => {
       logger.warn('Redis shutdown error', { error: error.message });

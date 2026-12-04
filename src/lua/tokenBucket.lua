@@ -1,8 +1,19 @@
-local capacity = tonumber(ARGV[1])
-local refill_rate = tonumber(ARGV[2])
+local base_capacity = tonumber(ARGV[1])
+local base_refill_rate = tonumber(ARGV[2])
 
-if not capacity or capacity <= 0 or not refill_rate or refill_rate <= 0 then
+if not base_capacity or base_capacity <= 0 or not base_refill_rate or base_refill_rate <= 0 then
   return redis.error_reply('capacity and refill rate must be positive')
+end
+
+local anomaly_score = tonumber(redis.call('GET', KEYS[2])) or 0
+local capacity = base_capacity
+local refill_rate = base_refill_rate
+if anomaly_score >= 10 then
+  capacity = math.max(1, math.floor(base_capacity * 0.1))
+  refill_rate = base_refill_rate * 0.1
+elseif anomaly_score >= 5 then
+  capacity = math.max(1, math.floor(base_capacity * 0.25))
+  refill_rate = base_refill_rate * 0.25
 end
 
 local time = redis.call('TIME')
@@ -29,4 +40,4 @@ redis.call('HSET', KEYS[1], 'tokens', tokens, 'last_refill', now_ms)
 local ttl_ms = math.ceil((capacity / refill_rate) * 1000) + 60000
 redis.call('PEXPIRE', KEYS[1], ttl_ms)
 
-return { allowed, math.floor(tokens), retry_after_ms }
+return { allowed, math.floor(tokens), retry_after_ms, capacity, refill_rate, anomaly_score }

@@ -2,6 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProxyHandler } from '../src/services/proxy.js';
+import { markGatewayRequestStart } from '../src/services/requestTiming.js';
 
 describe('upstream proxy', () => {
   let upstreamServer;
@@ -32,6 +33,10 @@ describe('upstream proxy', () => {
 
   it('forwards method, path, query, and parsed JSON body', async () => {
     const gateway = express();
+    gateway.use((req, _res, next) => {
+      markGatewayRequestStart(req);
+      next();
+    });
     gateway.use(express.json());
     gateway.use(createProxyHandler({
       upstreamUrl,
@@ -50,6 +55,7 @@ describe('upstream proxy', () => {
       path: '/forward?source=test',
       body: '{"message":"hello"}'
     });
+    expect(Number(response.headers['x-waf-overhead-ms'])).toBeGreaterThanOrEqual(0);
     expect(telemetry.recordProxyLatency).toHaveBeenCalledOnce();
     expect(telemetry.recordProxyLatency.mock.calls[0][0]).toBeGreaterThanOrEqual(0);
   });
